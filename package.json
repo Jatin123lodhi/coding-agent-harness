@@ -1,0 +1,42 @@
+{
+  "name": "my-coding-agent",
+  "version": "1.0.0",
+  "description": "AI coding assistant that works in any project directory",
+  "main": "dist/index.js",
+  "bin": {
+    "my-coding-agent": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "prepare": "tsc",
+    "start": "node --env-file=.env dist/index.js",
+    "dev": "tsx --env-file=.env src/index.ts",
+    "cli": "tsx src/cli.ts",
+    "cli:build": "tsc && node dist/cli.js"
+  },
+  "keywords": [
+    "ai",
+    "coding-assistant",
+    "cli",
+    "openai"
+  ],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "files": [
+    "dist/**/*.js",
+    "package.json",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "openai": "^7.71.0"
+  }
+}
