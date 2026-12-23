@@ -65,6 +65,7 @@ interface CliArgs {
   model?: string;
   maxSteps?: number;
   dir?: string;
+  orchestrate?: string; // path to a tasks JSON file
   help: boolean;
   version: boolean;
   prompt?: string;   // positional: the prompt string for single-shot mode
@@ -92,6 +93,7 @@ function parseArgs(argv: string[]): CliArgs {
         break;
       }
       case '-d': case '--dir':       args.dir = tokens[++i]; break;
+      case '-o': case '--orchestrate': args.orchestrate = tokens[++i]; break;
       default:
         if (!t.startsWith('-') && args.prompt === undefined) {
           args.prompt = t;
@@ -112,12 +114,14 @@ Options:
   -m, --model <model>     LLM model  (default: $OPENAI_MODEL or gpt-4.1-mini)
   -s, --max-steps <n>     Max tool-call steps per turn  (default: 10)
   -d, --dir <path>        Project root directory  (default: current directory)
+  -o, --orchestrate <f>   Run a task graph from a JSON file and exit.
   -h, --help              Show this help
   -V, --version           Show version
 
 Modes:
   Interactive (default)   Start a REPL session in the project directory.
   Single-shot             Pass a prompt to get one reply and exit.
+  Orchestrate             Pass --orchestrate tasks.json to run a multi-agent task graph.
 
 Environment:
   OPENAI_API_KEY          Required. Your OpenAI API key.
@@ -181,6 +185,43 @@ const model = process.env.OPENAI_MODEL ?? 'gpt-4.1-mini';
 
 // Dynamic import — picks up the cwd and env vars set above
 const { Agent } = await import('./agent.js');
+
+// ---------------------------------------------------------------------------
+// Orchestrate mode  —  my-coding-agent --orchestrate tasks.json
+// ---------------------------------------------------------------------------
+if (args.orchestrate !== undefined) {
+  const { readFileSync } = await import('node:fs');
+  const { Orchestrator } = await import('./orchestrator.js');
+
+  const tasksPath = resolve(args.orchestrate);
+  let tasks: unknown;
+  try {
+    tasks = JSON.parse(readFileSync(tasksPath, 'utf8'));
+  } catch {
+    console.error(`Error: could not read task graph from "${tasksPath}"`);
+    process.exit(1);
+  }
+
+  if (!Array.isArray(tasks)) {
+    console.error('Error: tasks file must be a JSON array of AgentTask objects.');
+    process.exit(1);
+  }
+
+  const orch = new Orchestrator();
+  const results = await orch.run(tasks as any, { projectRoot: projectDir });
+
+  console.log('\n── Orchestration results ──────────────────────────────');
+  for (const [id, result] of results) {
+    if (result.error) {
+      console.log(`\n[${id}] FAILED: ${result.error}`);
+    } else {
+      console.log(`\n[${id}]\n${result.reply}`);
+    }
+    console.log(`  tokens: ${result.usage.totalTokens}`);
+  }
+  console.log('───────────────────────────────────────────────────────');
+  process.exit(0);
+}
 
 // ---------------------------------------------------------------------------
 // Single-shot mode

@@ -57,6 +57,39 @@ export const tools: ChatCompletionTool[] = [
   {
     type: 'function',
     function: {
+      name: 'orchestrate',
+      description:
+        'Define a multi-agent task graph and run it. Use when the work can be split into ' +
+        'independent subtasks (e.g. frontend + backend) or sequential stages ' +
+        '(e.g. plan → implement → test). Each task runs as its own agent. ' +
+        'Tasks with dependsOn receive the output of their dependencies automatically.',
+      parameters: {
+        type: 'object',
+        properties: {
+          tasks: {
+            type: 'array',
+            description: 'Ordered list of tasks. Tasks with no dependsOn run in parallel.',
+            items: {
+              type: 'object',
+              properties: {
+                id:           { type: 'string', description: 'Unique task identifier.' },
+                systemPrompt: { type: 'string', description: 'Role/persona for this agent.' },
+                userMessage:  { type: 'string', description: 'The instruction for this agent.' },
+                dependsOn:    { type: 'array', items: { type: 'string' }, description: 'IDs of tasks that must finish first.' },
+                writesFiles:  { type: 'array', items: { type: 'string' }, description: 'Files this task writes (prevents conflicts).' },
+              },
+              required: ['id', 'systemPrompt', 'userMessage'],
+            },
+          },
+        },
+        required: ['tasks'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'spawn_subagent',
       description:
         'Delegate a self-contained subtask to a fresh agent with its own conversation context. ' +
@@ -94,6 +127,8 @@ export function createToolRunner(
   options: {
     /** Called when the LLM invokes spawn_subagent. Provided by Agent so runner.ts stays out of tools.ts. */
     spawnSubagent?: (task: string, systemPrompt?: string) => Promise<string>;
+    /** Called when the LLM invokes orchestrate. Provided by Agent to avoid circular imports. */
+    runOrchestrator?: (tasks: unknown[]) => Promise<string>;
   } = {},
 ): (name: string, rawArgs: string) => Promise<string> {
   function guardPath(rawPath: string): string {
@@ -138,6 +173,13 @@ export function createToolRunner(
     return lines.length > 0 ? lines.join('\n') : '(empty directory)';
   }
 
+  async function orchestrateTool(args: { tasks: unknown[] }): Promise<string> {
+    if (!options.runOrchestrator) {
+      return 'Error: orchestrate is not wired into this tool runner.';
+    }
+    return options.runOrchestrator(args.tasks);
+  }
+
   async function spawnSubagentTool(args: { task: string; system_prompt?: string }): Promise<string> {
     if (!options.spawnSubagent) {
       return 'Error: spawn_subagent is not wired into this tool runner.';
@@ -149,6 +191,7 @@ export function createToolRunner(
     read_file: readFileTool,
     write_file: writeFileTool,
     list_files: listFilesTool,
+    orchestrate: orchestrateTool,
     spawn_subagent: spawnSubagentTool,
   };
 

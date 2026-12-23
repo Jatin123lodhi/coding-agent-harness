@@ -1,6 +1,7 @@
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import { createToolRunner, tools } from './tools.js';
 import { runAgent } from './runner.js';
+import { Orchestrator } from './orchestrator.js';
 import { compressHistory } from './summarizer.js';
 import { pruneHistory } from './pruner.js';
 
@@ -41,6 +42,17 @@ export class Agent {
    */
   private makeRunner(): (name: string, rawArgs: string) => Promise<string> {
     return createToolRunner(process.cwd(), {
+      runOrchestrator: async (tasks) => {
+        const orch = new Orchestrator();
+        const results = await orch.run(tasks as any, { projectRoot: process.cwd() });
+        const lines: string[] = [];
+        for (const [id, result] of results) {
+          lines.push(result.error
+            ? `[${id}] FAILED: ${result.error}`
+            : `[${id}]: ${result.reply}`);
+        }
+        return lines.join('\n\n');
+      },
       spawnSubagent: async (task, systemPrompt) => {
         const id = crypto.randomUUID().slice(0, 8);
         console.log(`[agent] spawning sub-agent ${id}`);
