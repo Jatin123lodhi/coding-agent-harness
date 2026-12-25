@@ -1,9 +1,32 @@
+import { readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import { createToolRunner, tools } from './tools.js';
 import { runAgent } from './runner.js';
 import { Orchestrator } from './orchestrator.js';
 import { compressHistory } from './summarizer.js';
 import { pruneHistory } from './pruner.js';
+
+function gatherProjectFiles(root: string): string[] {
+  const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', '.cache']);
+  const projectFiles: string[] = [];
+
+  function walk(dir: string, rel: string) {
+    for (const entry of readdirSync(dir)) {
+      if (SKIP_DIRS.has(entry)) continue;
+      const abs = join(dir, entry);
+      const relPath = rel ? `${rel}/${entry}` : entry;
+      if (statSync(abs).isDirectory()) {
+        walk(abs, relPath);
+      } else {
+        projectFiles.push(relPath);
+      }
+    }
+  }
+
+  walk(root, '');
+  return projectFiles;
+}
 
 const SYSTEM_PROMPT =
   'You are a coding assistant working in the user\'s project directory. ' +
@@ -44,7 +67,9 @@ export class Agent {
     return createToolRunner(process.cwd(), {
       runOrchestrator: async (tasks) => {
         const orch = new Orchestrator();
-        const results = await orch.run(tasks as any, { projectRoot: process.cwd() });
+        const projectRoot = process.cwd();
+        const projectFiles = gatherProjectFiles(projectRoot);
+        const results = await orch.run(tasks as any, { projectRoot, projectFiles });
         const lines: string[] = [];
         for (const [id, result] of results) {
           lines.push(result.error

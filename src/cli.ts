@@ -15,7 +15,7 @@
  * to the correct project directory.
  */
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import readline from 'node:readline/promises';
@@ -24,6 +24,27 @@ import { stdin as input, stdout as output } from 'node:process';
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+function gatherProjectFiles(root: string): string[] {
+  const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', '.cache']);
+  const projectFiles: string[] = [];
+
+  function walk(dir: string, rel: string) {
+    for (const entry of readdirSync(dir)) {
+      if (SKIP_DIRS.has(entry)) continue;
+      const abs = join(dir, entry);
+      const relPath = rel ? `${rel}/${entry}` : entry;
+      if (statSync(abs).isDirectory()) {
+        walk(abs, relPath);
+      } else {
+        projectFiles.push(relPath);
+      }
+    }
+  }
+
+  walk(root, '');
+  return projectFiles;
+}
 
 /** Read package.json from the package root (one level above dist/). */
 function readPackageJson(): { name: string; version: string } {
@@ -208,7 +229,8 @@ if (args.orchestrate !== undefined) {
   }
 
   const orch = new Orchestrator();
-  const results = await orch.run(tasks as any, { projectRoot: projectDir });
+  const projectFiles = gatherProjectFiles(projectDir);
+  const results = await orch.run(tasks as any, { projectRoot: projectDir, projectFiles });
 
   console.log('\n── Orchestration results ──────────────────────────────');
   for (const [id, result] of results) {

@@ -1,7 +1,9 @@
-import { tools as defaultTools } from './tools.js';
-import type {  AgentResult, AgentTask, SharedContext } from './types.js';
+import { tools as defaultTools, createToolRunner } from './tools.js';
+import type { AgentResult, AgentTask, SharedContext } from './types.js';
 import { runAgent } from './runner.js';
 import { buildUserMessage } from './context.js';
+import { isGitRepo, createWorktree, commitWorktree, mergeBranch, removeWorktree } from './worktree.js';
+import type { WorktreeHandle } from './worktree.js';
 
 export class Orchestrator {
   /**
@@ -56,10 +58,21 @@ export class Orchestrator {
 
     this.resolveFileConflicts(taskList);
 
-    const results = new Map<string, AgentResult>();
-    const failed = new Set<string>();
+    const projectRoot = context.projectRoot;
+    const useWorktrees = !!projectRoot && isGitRepo(projectRoot);
+    if (useWorktrees) {
+      console.log('[orchestrator] Git repo detected — running tasks in isolated worktrees.');
+    }
 
-    while (results.size + failed.size < taskList.length) {
+    const results = new Map<string, AgentResult>();
+    const failed = new Map<string, AgentResult>();
+
+    // Track every worktree created so the finally block can clean up survivors.
+    const activeHandles = new Set<WorktreeHandle>();
+
+    const settled = () => results.size + failed.size;
+
+    try { while (settled() < taskList.length) {
       // Identify tasks that are ready to run this round.
       const ready: AgentTask[] = [];
       for (const task of taskList) {
@@ -71,8 +84,7 @@ export class Orchestrator {
         const blockedByFailure = deps.find(d => failed.has(d));
         if (blockedByFailure) {
           console.log(`[orchestrator] Skipping "${task.id}" — dependency "${blockedByFailure}" failed.`);
-          failed.add(task.id);
-          results.set(task.id, {
+          failed.set(task.id, {
             id: task.id,
             reply: '',
             messages: [],
@@ -99,9 +111,31 @@ export class Orchestrator {
 
       console.log(`\n[orchestrator] Round: running ${ready.length} task(s) in parallel — ${ready.map(t => `"${t.id}"`).join(', ')}`);
 
-      // Spawn all ready tasks concurrently.
+      // Create a worktree per task (skips any that fail to create).
+      const handles = new Map<string, WorktreeHandle>();
+      if (useWorktrees) {
+        for (const task of ready) {
+          try {
+            const handle = createWorktree(projectRoot!, task.id);
+            handles.set(task.id, handle);
+            activeHandles.add(handle);
+          } catch (err) {
+            const error = (err as Error).message;
+            console.error(`[orchestrator] ✗ "${task.id}" — worktree creation failed: ${error}`);
+            failed.set(task.id, { id: task.id, reply: '', messages: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, error });
+          }
+        }
+      }
+
+      // Run all tasks that have a worktree (or all tasks if not using worktrees).
+      const runnable = ready.filter(t => !failed.has(t.id));
+
       await Promise.all(
-        ready.map(async task => {
+        runnable.map(async task => {
+          const handle = handles.get(task.id);
+          const toolRunner = handle
+            ? createToolRunner(handle.path)
+            : task.toolRunner;
           const userMessage = buildUserMessage(task, context, results);
           try {
             const result = await runAgent({
@@ -109,18 +143,52 @@ export class Orchestrator {
               systemPrompt: task.systemPrompt,
               messages: [{ role: 'user', content: userMessage }],
               tools: task.tools ?? defaultTools,
-              toolRunner: task.toolRunner,
+              toolRunner,
             });
             results.set(task.id, result);
             console.log(`[orchestrator] ✓ "${task.id}" complete.`);
           } catch (err) {
             const error = (err as Error).message;
             console.error(`[orchestrator] ✗ "${task.id}" failed: ${error}`);
-            failed.add(task.id);
-            results.set(task.id, { id: task.id, reply: '', messages: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, error });
+            failed.set(task.id, { id: task.id, reply: '', messages: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, error });
           }
         }),
       );
+
+      // Commit and merge each successful task's worktree back, sequentially.
+      if (useWorktrees) {
+        for (const task of runnable) {
+          const handle = handles.get(task.id);
+          if (!handle) continue;
+          if (results.has(task.id)) {
+            try {
+              commitWorktree(handle);
+              mergeBranch(projectRoot!, handle);
+              console.log(`[orchestrator] ↳ merged "${task.id}" into working branch.`);
+            } catch (err) {
+              const error = (err as Error).message;
+              console.error(`[orchestrator] ✗ "${task.id}" — merge failed: ${error}`);
+              failed.set(task.id, { ...results.get(task.id)!, error });
+              results.delete(task.id);
+            }
+          }
+          removeWorktree(projectRoot!, handle);
+          activeHandles.delete(handle);
+        }
+      }
+    } } finally {
+      // Guarantee cleanup of any worktrees left open by a crash or early throw.
+      if (useWorktrees) {
+        for (const handle of activeHandles) {
+          console.warn(`[orchestrator] cleanup: removing leaked worktree for "${handle.taskId}"`);
+          removeWorktree(projectRoot!, handle);
+        }
+      }
+    }
+
+    // Merge failures into results so the caller gets a complete picture.
+    for (const [id, result] of failed) {
+      results.set(id, result);
     }
 
     return results;
